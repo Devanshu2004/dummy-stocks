@@ -51,6 +51,6 @@ for (const [p, n] of [['/', 'm-home'], ['/stocks/LOAVES', 'm-stock'], ['/markets
   await page.goto(url + p); await page.waitForTimeout(900); await shot(n)
   check(`${n} fits a phone`, await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 }
-await page.setViewportSize({ width: 1280, height: 900 }); await page.emulateMedia({ colorScheme: 'dark' }); await page.goto(url + '/stocks/VOLTIC'); await page.waitForTimeout(900); await shot('dark')
+await page.setViewportSize({ width: 1280, height: 900 }); await page.goto(url + '/stocks/VOLTIC'); await page.waitForTimeout(900); await shot('stock-2')
 check('no browser errors', problems.length === 0, [...new Set(problems)].slice(0, 5).join(' | '))
 await browser.close()

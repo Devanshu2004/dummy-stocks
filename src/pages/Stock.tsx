@@ -49,8 +49,8 @@ function StockView({ symbol }: { symbol: string }) {
   const stale = q && open && Date.now() - q.at > 15 * 60_000
 
   return (
-    <div className="two-col">
-      <div>
+    <div className="panes">
+      <div className="pane-main">
         <section className="hero">
           <div className="stock-title">
             <h1>{asset?.name ?? symbol} <span className="sym">{symbol}</span></h1>
@@ -70,11 +70,13 @@ function StockView({ symbol }: { symbol: string }) {
             </Notice>
           )}
           {stale && <Notice>This stock has not traded on IEX for a while, so the price may be out of date.</Notice>}
-          {points.length > 1
-            ? <Chart points={points} candles={style === 'candles' ? bars : undefined} daily={tf === '1d'} format={price} height={360} baseline={base ? { value: base, label: range === '1D' ? 'Previous close' : 'Start of period' } : undefined} label={`${symbol} price, ${RANGE_WORDS[range]}`} live={open === true} />
-            : <div className="chart-empty">{history.loading ? 'Loading prices…' : history.error ?? 'No trades in this period.'}</div>}
           <div className="chart-controls"><Tabs label="Period" value={range} onChange={setRange} options={RANGES} /><Tabs label="Chart style" value={style} onChange={setStyle} options={[['line', 'Line'], ['candles', 'Candles']]} /></div>
+          {points.length > 1
+            ? <Chart points={points} candles={style === 'candles' ? bars : undefined} daily={tf === '1d'} format={price} height={420} change={diff} baseline={base ? { value: base, label: range === '1D' ? 'Previous close' : 'Start of period' } : undefined} label={`${symbol} price, ${RANGE_WORDS[range]}`} live={open === true} />
+            : <div className="chart-empty">{history.loading ? 'Loading prices…' : history.error ?? 'No trades in this period.'}</div>}
         </section>
+      </div>
+      <div className="pane-rest">
         <section>
           <h2>Key numbers</h2>
           <dl className="stats">
@@ -84,7 +86,7 @@ function StockView({ symbol }: { symbol: string }) {
             <div><dt><Term k="previous">Previous close</Term></dt><dd>{q?.prevClose ? price(q.prevClose) : '–'}</dd></div>
             <div><dt><Term k="volume">Volume{market.mode === 'live' && ' on IEX'}</Term></dt><dd>{q?.volume != null ? count(q.volume) : '–'}</dd></div>
             <div><dt>Average volume</dt><dd>{year.data ? count(year.data.avgVolume) : '–'}</dd></div>
-            <div className="wide"><dt><Term k="range52">52-week range</Term></dt><dd>{year.data ? `${price(year.data.low)} to ${price(Math.max(year.data.high, q?.price ?? 0))}` : '–'}</dd></div>
+            <div className="wide"><dt><Term k="range52">52-week range</Term></dt><dd>{year.data && q ? <RangeBar low={Math.min(year.data.low, q.price)} high={Math.max(year.data.high, q.price)} now={q.price} /> : '–'}</dd></div>
           </dl>
         </section>
         <NewsList symbols={[symbol]} title={`News about ${symbol}`} />
@@ -105,5 +107,15 @@ function StockView({ symbol }: { symbol: string }) {
         </section>
       </aside>
     </div>
+  )
+}
+
+function RangeBar({ low, high, now }: { low: number; high: number; now: number }) {
+  return (
+    <span className="range-bar">
+      <span>{price(low)}</span>
+      <span className="range-track" aria-hidden="true"><i style={{ left: `${high > low ? ((now - low) / (high - low)) * 100 : 50}%` }} /></span>
+      <span><span className="sr">to </span>{price(high)}</span>
+    </span>
   )
 }

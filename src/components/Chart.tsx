@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  CandlestickSeries, ColorType, CrosshairMode, LineSeries, LineStyle, createChart,
-  type IChartApi, type ISeriesApi, type Time, type UTCTimestamp,
+  AreaSeries, CandlestickSeries, ColorType, CrosshairMode, LineSeries, LineStyle, createChart,
+  type AutoscaleInfo, type IChartApi, type ISeriesApi, type Time, type UTCTimestamp,
 } from 'lightweight-charts'
 import { etDate, etTime } from '../../shared/calendar'
 import { dateET, dateTimeET } from '../lib/format'
@@ -23,6 +23,8 @@ interface Props {
   label: string
   zoom?: boolean
   live?: boolean
+  /** Colours the line by whether the period is up or down. Leave out for a plain line. */
+  change?: number | null
 }
 
 /** Chart times are shown as New York clock time, whatever the visitor's own time zone. */
@@ -35,30 +37,27 @@ function chartTime(t: number, daily: boolean): Time {
   return ((t - off) / 1000) as UTCTimestamp
 }
 
-const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-
-export function useDark() {
-  const q = '(prefers-color-scheme: dark)'
-  const [dark, setDark] = useState(() => matchMedia(q).matches)
-  useEffect(() => {
-    const m = matchMedia(q), f = () => setDark(m.matches)
-    m.addEventListener('change', f)
-    return () => m.removeEventListener('change', f)
-  }, [])
-  return dark
+/** Keeps a nearly flat line from being stretched until every axis label reads the same. */
+const atLeast = (base: () => AutoscaleInfo | null): AutoscaleInfo | null => {
+  const info = base(), r = info?.priceRange
+  if (!info || !r) return info
+  const mid = (r.minValue + r.maxValue) / 2, half = Math.max((r.maxValue - r.minValue) / 2, Math.abs(mid) * 0.0005)
+  return { ...info, priceRange: { minValue: mid - half, maxValue: mid + half } }
 }
 
-export function Chart({ points, candles, daily, baseline, overlays = [], height = 320, format, label, zoom = false, live = false }: Props) {
+const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+
+export function Chart({ points, candles, daily, baseline, overlays = [], height = 320, format, label, zoom = false, live = false, change }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const marker = useRef<HTMLDivElement>(null)
   const chart = useRef<IChartApi | null>(null)
-  const main = useRef<ISeriesApi<'Line'> | ISeriesApi<'Candlestick'> | null>(null)
+  const main = useRef<ISeriesApi<'Area'> | ISeriesApi<'Candlestick'> | null>(null)
   const extra = useRef(new Map<string, ISeriesApi<'Line'>>())
   const last = useRef<{ time: Time; value: number } | null>(null)
   const turns = useRef(0)
   const times = useRef(new Map<string, number>())
   const [hover, setHover] = useState<{ t: number; rows: { label: string; color: string; value: number }[] } | null>(null)
-  const dark = useDark()
+  const tone = !change ? '--ink' : change < 0 ? '--down' : '--up'
   const kind = candles ? 'candles' : 'line'
   const fmt = useRef(format); fmt.current = format
   const overlayInfo = useRef(overlays); overlayInfo.current = overlays
@@ -87,7 +86,7 @@ export function Chart({ points, candles, daily, baseline, overlays = [], height 
     chart.current = c
     main.current = kind === 'candles'
       ? c.addSeries(CandlestickSeries, { upColor: token('--up'), downColor: token('--down'), wickUpColor: token('--up'), wickDownColor: token('--down'), borderVisible: false, priceLineVisible: false, lastValueVisible: false })
-      : c.addSeries(LineSeries, { color: token('--ink'), lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerRadius: 4 })
+      : c.addSeries(AreaSeries, { autoscaleInfoProvider: atLeast, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerRadius: 4 })
     const extras = extra.current
     c.subscribeCrosshairMove((e) => {
       const t = e.time === undefined ? undefined : times.current.get(String(e.time))
@@ -105,9 +104,9 @@ export function Chart({ points, candles, daily, baseline, overlays = [], height 
     c.timeScale().subscribeVisibleLogicalRangeChange(place)
     c.timeScale().subscribeSizeChange(() => { if (!zoom) c.timeScale().fitContent(); requestAnimationFrame(place) })
     return () => { c.remove(); chart.current = null; main.current = null; extras.clear(); setHover(null) }
-  }, [kind, daily, zoom, dark])
+  }, [kind, daily, zoom])
 
-  const span = `${kind}|${daily}|${dark}|${points[0]?.t}|${overlays.map((o) => o.id).join()}`
+  const span = `${kind}|${daily}|${points[0]?.t}|${overlays.map((o) => o.id).join()}`
   const shownSpan = useRef('')
   useEffect(() => {
     const c = chart.current, s = main.current
@@ -115,7 +114,11 @@ export function Chart({ points, candles, daily, baseline, overlays = [], height 
     times.current = new Map()
     const at = (t: number) => { const x = chartTime(t, daily); times.current.set(String(x), t); return x }
     if (candles) (s as ISeriesApi<'Candlestick'>).setData(candles.map((b) => ({ time: at(b.t), open: b.o, high: b.h, low: b.l, close: b.c })))
-    else (s as ISeriesApi<'Line'>).setData(points.map((p) => ({ time: at(p.t), value: p.value })))
+    else {
+      const color = token(tone), filled = tone !== '--ink'
+      ;(s as ISeriesApi<'Area'>).applyOptions({ lineColor: color, topColor: filled ? `${color}38` : 'transparent', bottomColor: filled ? `${color}00` : 'transparent' })
+      ;(s as ISeriesApi<'Area'>).setData(points.map((p) => ({ time: at(p.t), value: p.value })))
+    }
     const all: Overlay[] = [...overlays]
     if (baseline && points.length > 1)
       all.push({ id: '_base', label: '', color: token('--muted'), dashed: true, thin: true, points: [points[0]!, points[points.length - 1]!].map((p) => ({ t: p.t, value: baseline.value })) })
@@ -135,7 +138,7 @@ export function Chart({ points, candles, daily, baseline, overlays = [], height 
     last.current = p ? { time: chartTime(p.t, daily), value: p.value } : null
     if (shownSpan.current !== span || !zoom) { c.timeScale().fitContent(); shownSpan.current = span }
     requestAnimationFrame(place)
-  }, [points, candles, baseline?.value, overlays, daily, dark, span, zoom, live])
+  }, [points, candles, baseline?.value, overlays, daily, tone, span, zoom, live])
 
   return (
     <figure className="chart" aria-label={label}>
@@ -149,7 +152,7 @@ export function Chart({ points, candles, daily, baseline, overlays = [], height 
           </>
         ) : baseline ? <span className="dash-key">{baseline.label} {format(baseline.value)}</span> : ' '}
       </figcaption>
-      <div className="chart-box" style={{ height }}>
+      <div className="chart-box" style={{ height: `min(${height}px, 60vh)` }}>
         <div ref={box} className="chart-canvas" />
         <div ref={marker} className="chart-marker" style={{ visibility: 'hidden' }}><Target size={18} /></div>
       </div>
@@ -157,15 +160,14 @@ export function Chart({ points, candles, daily, baseline, overlays = [], height 
   )
 }
 
-export function Sparkline({ values, width = 96, height = 28 }: { values: number[]; width?: number; height?: number }) {
-  if (values.length < 2) return <svg width={width} height={height} aria-hidden="true" />
+export function Sparkline({ values, width = 96, height = 28, change }: { values: number[]; width?: number; height?: number; change?: number | null }) {
+  if (values.length < 2) return <svg width={width} height={height} aria-hidden="true" className="spark" />
   const lo = Math.min(...values), hi = Math.max(...values), span = hi - lo || 1
-  const xy = values.map((v, i) => [(i / (values.length - 1)) * (width - 6) + 2, height - 3 - ((v - lo) / span) * (height - 6)] as const)
-  const end = xy[xy.length - 1]!
+  const line = values.map((v, i) => `${((i / (values.length - 1)) * width).toFixed(1)},${(height - 2 - ((v - lo) / span) * (height - 4)).toFixed(1)}`).join(' ')
   return (
-    <svg width={width} height={height} aria-hidden="true" className="spark">
-      <polyline points={xy.map((p) => p.map((n) => n.toFixed(1)).join()).join(' ')} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-      <circle cx={end[0]} cy={end[1]} r="2.5" fill="var(--signal)" stroke="var(--ink)" strokeWidth="1" />
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true" className={`spark ${change == null ? '' : change < 0 ? 'down' : 'up'}`}>
+      <polygon points={`0,${height} ${line} ${width},${height}`} fill="currentColor" opacity=".12" />
+      <polyline points={line} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
     </svg>
   )
 }

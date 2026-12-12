@@ -8,10 +8,11 @@ import { Change, SymbolRow, Tabs, dayChange } from '../components/bits'
 import { Chart, Sparkline } from '../components/Chart'
 import { NewsList } from '../components/News'
 import { Term } from '../components/Term'
-import { money, shares, signedMoney, signedPct } from '../lib/format'
+import { money, pct, price, shares, signedMoney, signedPct } from '../lib/format'
 import { RANGES, RANGE_WORDS, latestSession, rangeStart, type Range } from '../lib/history'
+import { Watchlist } from '../components/Watchlist'
 import { useBook, useWatchlist } from '../state/book'
-import { useAssets, useLoad, useMarket, useMarketStatus, useQuotes } from '../state/market'
+import { useLoad, useMarket, useMarketStatus, useQuotes } from '../state/market'
 
 /** Today's gain leaves out money added today, since that is not profit. */
 export function todayGain(book: ReturnType<typeof useBook>, quotes: Record<string, Quote>, market: MarketData, now: number) {
@@ -61,16 +62,14 @@ export function Home({ onMoney }: { onMoney: () => void }) {
   const { open } = useMarketStatus()
   const book = useBook()
   const { list } = useWatchlist()
-  const { data: assets } = useAssets()
   const [range, setRange] = useState<Range>('1D')
   const p = position(book.ledger)
   const held = [...p.holdings.values()]
   const heldSymbols = held.map((h) => h.symbol)
-  const sparkSymbols = [...new Set([...heldSymbols, ...list])]
-  const quotes = useQuotes([...new Set([...sparkSymbols, ...symbolsEverHeld(book)])])
-  const sparks = useSparks(sparkSymbols)
+  const quotes = useQuotes(symbolsEverHeld(book))
+  const sparks = useSparks(heldSymbols)
   const history = usePortfolioHistory(range)
-  const names = useMemo(() => new Map(assets?.map((a) => [a.symbol, a.name])), [assets])
+  const movers = useLoad('movers', () => market.movers(), 60_000)
   const { totalCents } = valueOf(p, (s) => quotes[s]?.price)
   const ready = heldSymbols.every((s) => quotes[s])
   const today = todayGain(book, quotes, market, Date.now())
@@ -79,13 +78,18 @@ export function Home({ onMoney }: { onMoney: () => void }) {
 
   const points = useMemo(() => {
     const pts = history.data?.points ?? []
-    if (!ready || !pts.length) return pts
+    if (!ready || history.loading) return pts
+    // A new portfolio has no finished bars yet, so draw it from its start to now.
+    if (pts.length < 2) return [{ t: book.startedAt, value: p.depositedCents }, { t: Math.max(Date.now(), book.startedAt + 1000), value: totalCents }]
     return [...pts.slice(0, -1), { ...pts[pts.length - 1]!, value: totalCents }]
-  }, [history.data, totalCents, ready])
+  }, [history.data, history.loading, totalCents, ready, book.startedAt, p.depositedCents])
+  const periodChange = points.length > 1 ? points[points.length - 1]!.value - points[0]!.value : 0
+  const cash = availableCents(book)
+  const invested = totalCents > 0 ? Math.max(0, Math.min(1, 1 - p.cashCents / totalCents)) : 0
 
   return (
-    <div className="two-col">
-      <div>
+    <div className="panes">
+      <div className="pane-main">
         <section className="hero" aria-label="Portfolio value">
           <h1>Your imaginary portfolio</h1>
           <p className="huge">{ready ? money(totalCents) : '–'}</p>
@@ -94,13 +98,15 @@ export function Home({ onMoney }: { onMoney: () => void }) {
             <span className="gap" />
             {ready && <Change ratio={gain / p.depositedCents}>{signedMoney(gain)} ({signedPct(gain / p.depositedCents)})</Change>} <span className="muted">since you started</span>
           </p>
+          <div className="chart-controls"><Tabs label="Period" value={range} onChange={setRange} options={RANGES} /></div>
           {points.length > 1
-            ? <Chart points={points} daily={history.data?.tf === '1d'} format={money} baseline={{ value: points[0]!.value, label: 'Start of period' }} label={`Portfolio value, ${RANGE_WORDS[range]}`} live={open === true} />
+            ? <Chart points={points} daily={history.data?.tf === '1d'} format={money} baseline={{ value: points[0]!.value, label: 'Start of period' }} label={`Portfolio value, ${RANGE_WORDS[range]}`} live={open === true} height={380} change={periodChange} />
             : <div className="chart-empty">{history.loading ? 'Loading your history…' : history.error ?? 'Your chart starts here. Check back in a few minutes to see it move.'}</div>}
-          <Tabs label="Period" value={range} onChange={setRange} options={RANGES} />
           {book.ledger.filter((e) => e.type === 'deposit').length > 1 && <p className="fine">Money you add counts from the start of the line, so the chart only moves with the market.</p>}
         </section>
+      </div>
 
+      <div className="pane-rest">
         <section>
           <h2>What you own</h2>
           {held.length === 0 ? (
@@ -113,7 +119,7 @@ export function Home({ onMoney }: { onMoney: () => void }) {
             <div className="rows">
               {held.map((h) => {
                 const q = quotes[h.symbol]
-                return <SymbolRow key={h.symbol} symbol={h.symbol} name={`${shares(h.micro)} shares`} quote={q} spark={<Sparkline values={sparks[h.symbol] ?? []} />}
+                return <SymbolRow key={h.symbol} symbol={h.symbol} name={`${shares(h.micro)} shares`} quote={q} spark={<Sparkline values={sparks[h.symbol] ?? []} change={dayChange(q)} />}
                   right={<><b>{q ? money((h.micro / MICRO) * q.price * 100) : '–'}</b><Change ratio={dayChange(q)} /></>} />
               })}
             </div>
@@ -125,8 +131,10 @@ export function Home({ onMoney }: { onMoney: () => void }) {
       <aside>
         <section className="cash">
           <h2><Term k="cash">Cash</Term></h2>
-          <p className="big-num">{money(availableCents(book))}</p>
-          <button type="button" className="plain" onClick={onMoney}>Add money or start over</button>
+          <p className="big-num">{money(cash)}</p>
+          <div className="split-bar" aria-hidden="true"><i style={{ width: `${invested * 100}%` }} /></div>
+          <p className="muted">{pct(invested, 0)} of your portfolio is invested</p>
+          <button type="button" className="plain wide" onClick={onMoney}>Add money or start over</button>
         </section>
         {waiting.length > 0 && (
           <section>
@@ -134,12 +142,18 @@ export function Home({ onMoney }: { onMoney: () => void }) {
             <p>{waiting.length} order{waiting.length > 1 ? 's' : ''} will fill when the market opens. <Link to="/portfolio?tab=activity">See them</Link></p>
           </section>
         )}
-        <section>
-          <h2>Watchlist</h2>
-          {list.length === 0 ? <p className="muted">Open any stock and choose “Watch” to keep an eye on it here.</p> : (
-            <div className="rows tight">{list.map((s) => <SymbolRow key={s} symbol={s} name={names.get(s)} quote={quotes[s]} spark={<Sparkline values={sparks[s] ?? []} width={64} />} />)}</div>
-          )}
-        </section>
+        <Watchlist className="narrow-only" />
+        {movers.data && movers.data.gainers.length + movers.data.losers.length > 0 && (
+          <section>
+            <h2>Moving today</h2>
+            <div className="rows tight">
+              {[...movers.data.gainers.slice(0, 3), ...movers.data.losers.slice(0, 3)].map((m) => (
+                <SymbolRow key={m.symbol} symbol={m.symbol} right={<><b>{m.price === null ? '–' : price(m.price)}</b><Change ratio={m.changePct === null ? null : m.changePct / 100} /></>} />
+              ))}
+            </div>
+            <p className="more"><Link to="/markets">See all markets</Link></p>
+          </section>
+        )}
       </aside>
     </div>
   )

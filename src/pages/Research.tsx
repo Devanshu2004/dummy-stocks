@@ -4,7 +4,7 @@ import { DAY, nextBars, TF_MS } from '../../shared/calendar'
 import { addPoint, emptyTally, toScore, type Score } from '../../shared/scoring'
 import { TIMEFRAMES, type Timeframe } from '../../shared/types'
 import { Notice, Tabs } from '../components/bits'
-import { Chart, useDark, type Overlay } from '../components/Chart'
+import { Chart, type Overlay } from '../components/Chart'
 import { Term } from '../components/Term'
 import { dateET, dateTimeET, pct, price, signedPct } from '../lib/format'
 import { withLive } from '../lib/history'
@@ -157,7 +157,6 @@ const LOOKBACK: Record<Timeframe, number> = { '1m': 4, '5m': 7, '1h': 40, '1d': 
 
 function Lab({ symbol, tf, onTf }: { symbol: string; tf: Timeframe; onTf: (t: Timeframe) => void }) {
   const { market } = useMarket()
-  useDark()
   const quote = useQuotes([symbol])[symbol]
   const runs = useLoad(`runs:${symbol}:${tf}`, () => api<{ runs: Run[] }>(`runs?symbol=${encodeURIComponent(symbol)}&timeframe=${tf}&since=${new Date(Date.now() - LOOKBACK[tf] * DAY).toISOString()}`), 30_000)
   const models = useLoad('models-order', () => api<{ models: Model[] }>('models'))

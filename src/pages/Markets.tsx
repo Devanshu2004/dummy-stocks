@@ -47,7 +47,7 @@ export function Markets() {
           <Link key={s} to={`/stocks/${s}`} className="index">
             <span><b>{title}</b><span className="muted">{about}</span></span>
             <span className="index-num">{quotes[s] ? price(quotes[s].price) : '–'} <Change ratio={dayChange(quotes[s])} /></span>
-            <Sparkline values={sparks[s] ?? []} width={220} height={44} />
+            <Sparkline values={sparks[s] ?? []} width={320} height={72} change={dayChange(quotes[s])} />
             <span className="fine">Shown through the {s} fund</span>
           </Link>
         ))}
