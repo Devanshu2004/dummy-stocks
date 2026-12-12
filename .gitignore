@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+.netlify
+.data
+.DS_Store
+__pycache__
+*.pyc
+.ipynb_checkpoints
