@@ -16,6 +16,8 @@ export function readKey(): AlpacaKey | null {
 /** Polls prices for every symbol on screen in one request. Stops while the tab is hidden. */
 class QuoteHub {
   quotes: Record<string, Quote> = {}
+  /** Symbols the market has replied about, even when it had no price for them. */
+  answered = new Set<string>()
   open: boolean | null = null
   error: string | null = null
   private version = 0
@@ -55,6 +57,7 @@ class QuoteHub {
       if (!this.open) wait = 30_000
       const symbols = [...this.wanted.keys()]
       if (symbols.length) this.quotes = { ...this.quotes, ...(await this.market.quotes(symbols)) }
+      symbols.forEach((s) => this.answered.add(s))
       this.error = null
     } catch (e) {
       this.error = e instanceof MarketError ? e.message : 'Prices could not be loaded.'
@@ -99,12 +102,12 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const hub = useMemo(() => new QuoteHub(market), [market])
   useEffect(() => hub.start(), [hub])
 
-  const choose = (m: 'demo' | 'live') => { localStorage.setItem(MODE, m); setMode(m) }
+  const choose = (m: 'demo' | 'live') => { try { localStorage.setItem(MODE, m) } catch { /* it still applies until the page closes */ } setMode(m) }
   const value: Ctx = {
     market, hub, hasKey: !!key,
     async connect(k) {
       await new AlpacaMarket(k).quotes(['SPY'])
-      localStorage.setItem(KEY, JSON.stringify(k))
+      try { localStorage.setItem(KEY, JSON.stringify(k)) } catch { throw new Error('The key works, but this browser did not let the site save it. Turn off private browsing, or free up space.') }
       setKey(k); choose('live')
     },
     useDemo: () => choose('demo'),
@@ -131,23 +134,29 @@ export function useQuotes(symbols: string[]): Record<string, Quote> {
 export function useMarketStatus() {
   const { hub } = useMarket()
   useSyncExternalStore(hub.subscribe, hub.getVersion)
-  return { open: hub.open, error: hub.error }
+  return { open: hub.open, error: hub.error, answered: (s: string) => hub.answered.has(s) }
 }
 
-/** Loads something, keeping track of waiting and failure. Reloads when `key` changes. */
+/** Loads something, keeping track of waiting and failure. Tries again a few times after a failure. Reloads when `key` changes. */
 export function useLoad<T>(key: string, load: () => Promise<T>, everyMs?: number) {
   const { market } = useMarket()
   const [state, setState] = useState<{ key: string; data?: T; error?: string }>({ key })
   const full = `${market.mode}|${key}`
   useEffect(() => {
-    let live = true
-    const run = () => load().then(
-      (data) => live && setState({ key: full, data }),
-      (e: unknown) => live && setState((s) => ({ key: full, data: s.key === full ? s.data : undefined, error: e instanceof Error ? e.message : 'Something went wrong.' })),
+    let live = true, failures = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const run = (): Promise<void> => load().then(
+      (data) => { if (live) { failures = 0; setState({ key: full, data }) } },
+      (e: unknown) => {
+        if (!live) return
+        const refused = e instanceof MarketError && e.status >= 400 && e.status < 500 && e.status !== 429
+        if (!refused && failures++ < 5) { clearTimeout(retry); retry = setTimeout(run, 30_000) }
+        setState((s) => ({ key: full, data: s.key === full ? s.data : undefined, error: e instanceof Error ? e.message : 'Something went wrong.' }))
+      },
     )
     void run()
     const timer = everyMs ? setInterval(() => { if (!document.hidden) void run() }, everyMs) : undefined
-    return () => { live = false; clearInterval(timer) }
+    return () => { live = false; clearInterval(timer); clearTimeout(retry) }
     // `load` is a fresh function on every render; `full` says when its result would differ.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [full, market, everyMs])

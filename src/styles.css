@@ -181,3 +181,5 @@ code, pre { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; fo
 .key-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-top: .375rem; } .key-row code { overflow-wrap: anywhere; }
 .endpoints > div { display: grid; grid-template-columns: 17rem 1fr; gap: .25rem 1.5rem; padding: .625rem 0; border-bottom: 1px solid var(--line-soft); } @media (max-width: 40rem) { .endpoints > div { grid-template-columns: minmax(0, 1fr); } }
 .search-list .demo-none { flex-direction: column; align-items: flex-start; gap: .25rem; } .search-list .demo-none .quiet { padding: 0; }
+main > .broken > * + *, #root > .broken > * + * { margin-top: 1rem; } #root > .broken { padding: 2rem; max-width: 44rem; } .broken .primary { margin-right: 1rem; }
+[aria-invalid=true] { color: var(--down); } .inline-field + .notice { margin-top: .75rem; } .huge, .big-num { overflow-wrap: anywhere; }

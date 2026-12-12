@@ -1,8 +1,8 @@
 import { barClose, nextBars } from '../shared/calendar'
 import { MarketError } from '../shared/market/alpaca'
-import { TIMEFRAMES, type MarketData, type Timeframe } from '../shared/types'
+import { TIMEFRAMES, isSymbol, type MarketData, type Timeframe } from '../shared/types'
 import { clearCookie, hasSession, hashKey, makeKey, passcodeMatches, sessionCookie } from './auth'
-import { ApiError, addRun, getRun, listModels, listRuns, scoreOpenRuns, scoresByStep, showRun, type Db, type NewRun } from './runs'
+import { ApiError, addRun, getRun, isId, listModels, listRuns, scoreOpenRuns, scoresByStep, sensibleTime, showRun, type Db, type NewRun } from './runs'
 
 export interface Deps {
   db: () => Db
@@ -17,6 +17,7 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
 
 async function body(req: Request): Promise<Record<string, unknown>> {
   const text = await req.text()
+  if (/\0|\\u0000/.test(text)) throw new ApiError(400, 'That request has a character that cannot be stored.')
   if (text.length > 200_000) throw new ApiError(413, 'That request is too large.')
   try {
     const v = JSON.parse(text)
@@ -28,7 +29,7 @@ async function body(req: Request): Promise<Record<string, unknown>> {
 function time(v: string | null, name: string): number | undefined {
   if (v === null) return undefined
   const t = /^\d{4}-\d\d-\d\d$/.test(v) ? Date.parse(`${v}T00:00:00Z`) : /T.*(Z|[+-]\d\d:?\d\d)$/.test(v) ? Date.parse(v) : NaN
-  if (!Number.isFinite(t)) throw new ApiError(400, `"${name}" must be a date such as 2026-12-14, or a time with a zone such as 2026-12-14T14:30:00Z.`)
+  if (!Number.isFinite(t) || !sensibleTime(t)) throw new ApiError(400, `"${name}" must be a date such as 2026-12-14, or a time with a zone such as 2026-12-14T14:30:00Z.`)
   return t
 }
 function timeframe(v: string | null): Timeframe {
@@ -36,7 +37,7 @@ function timeframe(v: string | null): Timeframe {
   return v as Timeframe
 }
 function symbolOf(v: string | null): string {
-  if (!v || !/^[A-Za-z][A-Za-z0-9.\-/]{0,11}$/.test(v)) throw new ApiError(400, '"symbol" is missing or not valid.')
+  if (!v || !isSymbol(v.toUpperCase())) throw new ApiError(400, '"symbol" is missing or not valid.')
   return v.toUpperCase()
 }
 function whole(v: string | null, name: string, fallback: number, max: number): number {
@@ -56,9 +57,12 @@ export async function handle(req: Request, d: Deps): Promise<Response> {
   }
 }
 
+const decode = (x: string) => { try { return decodeURIComponent(x) } catch { throw new ApiError(400, 'That address is not written correctly.') } }
+
 async function route(req: Request, d: Deps): Promise<Response> {
   const url = new URL(req.url), q = url.searchParams
-  const parts = url.pathname.replace(/\/+$/, '').split('/').slice(1).map(decodeURIComponent)
+  const parts = url.pathname.replace(/\/+$/, '').split('/').slice(1).map(decode)
+  if ([...parts, ...q.values()].some((x) => x.includes('\0'))) throw new ApiError(400, 'That address has a character that is not allowed.')
   const at = `${req.method} ${parts.map((p, i) => (i > 1 ? '*' : p)).join('/')}`
   const now = d.now()
 
@@ -78,6 +82,7 @@ async function route(req: Request, d: Deps): Promise<Response> {
       if (start >= end) throw new ApiError(400, '"start" must be before "end".')
       if (end - start > MAX_SPAN[tf] * 86_400_000 + 1000) throw new ApiError(400, `Ask for at most ${MAX_SPAN[tf]} days of ${tf} bars at a time.`)
       const bars = (await d.market.bars([symbol], tf, start, end))[symbol] ?? []
+      if (!bars.length && !(await d.market.quotes([symbol]))[symbol]) throw new ApiError(404, `There are no prices for ${symbol}.`)
       const next = nextBars(d.market.calendar, tf, now, 1)[0]!
       const iso = (t: number) => new Date(t).toISOString()
       return json({
@@ -152,7 +157,7 @@ async function owner(req: Request, d: Deps, parts: string[], at: string, q: URLS
       return json({ key }, 201)
     }
     case 'DELETE app/keys/*': {
-      if (!/^[0-9a-f-]{36}$/.test(parts[2]!)) throw new ApiError(404, 'There is no such key.')
+      if (!isId(parts[2])) throw new ApiError(404, 'There is no such key.')
       await db.query('update api_keys set revoked_at = now() where id = $1', [parts[2]])
       return json({ ok: true })
     }

@@ -19,7 +19,7 @@ export function Stock() {
 
 function StockView({ symbol }: { symbol: string }) {
   const { market } = useMarket()
-  const { open } = useMarketStatus()
+  const { open, answered } = useMarketStatus()
   const { data: assets } = useAssets()
   const asset = assets?.find((a) => a.symbol === symbol)
   const q = useQuotes([symbol])[symbol]
@@ -69,6 +69,7 @@ function StockView({ symbol }: { symbol: string }) {
               {q?.extended && <> <Term k="extended">{q.extended.when === 'after' ? 'After hours' : 'Before the open'}</Term>: <b>{price(q.extended.price)}</b> <Change ratio={q.extended.price / q.price - 1} /> at {dateTimeET(q.extended.at)}.</>}
             </Notice>
           )}
+          {!q && answered(symbol) && <Notice>There is no price for {symbol} right now. It may not trade on IEX, or it may have stopped trading.</Notice>}
           {stale && <Notice>This stock has not traded on IEX for a while, so the price may be out of date.</Notice>}
           <div className="chart-controls"><Tabs label="Period" value={range} onChange={setRange} options={RANGES} /><Tabs label="Chart style" value={style} onChange={setStyle} options={[['line', 'Line'], ['candles', 'Candles']]} /></div>
           {points.length > 1

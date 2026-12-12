@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { currentOrNextSession } from '../../shared/calendar'
 import { MICRO, availableCents, availableMicro, placeOrder, quoteOrder, type Order, type OrderRequest } from '../../shared/trading/ledger'
-import { dateTimeET, money, parseAmount, price as fmtPrice, shares } from '../lib/format'
+import { dateTimeET, money, price as fmtPrice, readAmount, shares } from '../lib/format'
 import { useBook, writeBook } from '../state/book'
 import { useMarket, useMarketStatus, useQuotes } from '../state/market'
 import { Notice, Tabs } from './bits'
@@ -11,7 +11,7 @@ import { Term } from './Term'
 export function OrderTicket({ symbol }: { symbol: string }) {
   const { market } = useMarket()
   const quote = useQuotes([symbol])[symbol]
-  const { open } = useMarketStatus()
+  const { open, answered } = useMarketStatus()
   const book = useBook()
   const [side, setSide] = useState<'buy' | 'sell'>('buy')
   const [by, setBy] = useState<'dollars' | 'shares'>('dollars')
@@ -21,20 +21,25 @@ export function OrderTicket({ symbol }: { symbol: string }) {
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<Order | null>(null)
   const confirm = useRef<HTMLButtonElement>(null)
+  // The second click of a double-click must not press whatever appears under the mouse next.
+  const settledAt = useRef(0)
+  const justSettled = () => Date.now() - settledAt.current < 500
   useEffect(() => { if (review) confirm.current?.focus() }, [review])
 
+  const noPrice = !quote && answered(symbol)
   const cash = availableCents(book)
   const owned = quote ? availableMicro(book, symbol, quote.price) : 0
-  const amount = parseAmount(text, by === 'dollars' ? 100 : MICRO)
-  const req: OrderRequest | null = amount === null ? null : { symbol, side, by, amount }
+  const amount = readAmount(text, by)
+  const req: OrderRequest | null = 'error' in amount ? null : { symbol, side, by, amount: amount.value }
   const q = req && quote ? quoteOrder(book, req, quote.price) : null
   const change = <T,>(f: (v: T) => void) => (v: T) => { f(v); setReview(null); setError(null); setDone(null) }
 
   const onReview = (e: FormEvent) => {
     e.preventDefault()
+    if (justSettled()) return
     setDone(null)
-    if (!req) return setError('Enter an amount, such as 5,000.')
-    if (!q) return setError('Wait for the price to load.')
+    if ('error' in amount) return setError(amount.error)
+    if (!req || !q) return setError(noPrice ? `There is no price for ${symbol} right now, so it cannot be traded.` : 'Wait for the price to load.')
     if ('error' in q) return setError(q.error)
     setError(null); setReview(req)
   }
@@ -48,17 +53,22 @@ export function OrderTicket({ symbol }: { symbol: string }) {
       if (!now) throw new Error('There is no price for this symbol right now.')
       let order: Order | undefined
       writeBook(market.mode, (b) => { const r = placeOrder(b, review, now, isOpen, Date.now()); order = r.order; return r.book })
+      settledAt.current = Date.now()
       setDone(order!); setText(''); setReview(null)
     } catch (e) { setError(e instanceof Error ? e.message : 'The order could not be placed.') } finally { setBusy(false) }
   }
 
   const ok = q && !('error' in q) ? q : null
+  // Mistakes are pointed out while typing, unless the amount is only half typed.
+  const typing = 'error' in amount ? (amount.unfinished ? null : amount.error) : q && 'error' in q ? q.error : null
+  const problem = typing ?? error
+  const reviewing = review && ok
   const word = side === 'buy' ? 'Buy' : 'Sell'
   const fill = done && book.ledger.find((e) => (e.type === 'buy' || e.type === 'sell') && e.orderId === done.id)
   const opens = () => dateTimeET(currentOrNextSession(market.calendar, Date.now()).open)
 
   return (
-    <section className="ticket" aria-label={`Trade ${symbol}`}>
+    <section className="ticket" aria-label={`Trade ${symbol}`} onClickCapture={(e) => { if (justSettled() && (e.target as Element).closest('a')) { e.preventDefault(); e.stopPropagation() } }}>
       <Tabs label="Buy or sell" value={side} onChange={change(setSide)} options={[['buy', 'Buy'], ['sell', 'Sell']]} />
       <form onSubmit={onReview}>
         <div className="field-row">
@@ -67,7 +77,7 @@ export function OrderTicket({ symbol }: { symbol: string }) {
         </div>
         <div className="amount">
           {by === 'dollars' && <span aria-hidden="true">$</span>}
-          <input id="amount" inputMode="decimal" autoComplete="off" placeholder="0" value={text} onChange={(e) => change(setText)(e.target.value)} />
+          <input id="amount" inputMode="decimal" autoComplete="off" placeholder="0" aria-invalid={!!typing} aria-describedby={problem ? 'amount-problem' : undefined} value={text} onChange={(e) => change(setText)(e.target.value)} />
         </div>
         {side === 'buy' && by === 'dollars' && (
           <div className="chips">{[500, 1000, 5000].map((n) => <button type="button" key={n} onClick={() => change(setText)(n.toLocaleString('en-US'))}>${n.toLocaleString('en-US')}</button>)}</div>
@@ -80,10 +90,10 @@ export function OrderTicket({ symbol }: { symbol: string }) {
             ? <div><dt><Term k="cash">Cash</Term> after</dt><dd>{money(ok ? cash - ok.cents : cash)}</dd></div>
             : <div><dt>You can sell</dt><dd>{shares(owned)} shares</dd></div>}
         </dl>
-        {error && <Notice kind="error">{error}{error.includes('enough cash') && <> Use a smaller amount, or add money from the profile icon.</>}</Notice>}
-        {!review && <button className="primary wide" type="submit">Review order</button>}
+        {problem && <div id="amount-problem"><Notice kind="error">{problem}{problem.includes('enough cash') && <> Use a smaller amount, or add money from the profile icon.</>}</Notice></div>}
+        {!reviewing && <button className="primary wide" type="submit">Review order</button>}
       </form>
-      {review && ok && (
+      {reviewing && (
         <div className="review">
           <p>
             {open === false

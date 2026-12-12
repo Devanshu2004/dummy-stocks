@@ -49,3 +49,6 @@ export interface MarketData {
   movers(): Promise<Movers>
   actions(symbols: string[], fromDate: string, toDate: string): Promise<CorporateAction[]>
 }
+
+/** Whether text has the shape of a stock symbol, such as NVDA or BRK.B. It may still not exist. */
+export const isSymbol = (s: unknown): s is string => typeof s === 'string' && /^[A-Z][A-Z0-9]{0,9}([.\-/][A-Z0-9]{1,6})?$/.test(s)

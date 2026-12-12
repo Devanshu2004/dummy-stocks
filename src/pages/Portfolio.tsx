@@ -2,11 +2,11 @@ import { Link, useSearchParams } from 'react-router'
 import { DAY, currentOrNextSession } from '../../shared/calendar'
 import { MICRO, cancelOrder, position, type Entry } from '../../shared/trading/ledger'
 import { riskOf, valueOf } from '../../shared/trading/performance'
-import { Change, Tabs, dayChange } from '../components/bits'
+import { Change, NoPrice, Tabs, dayChange } from '../components/bits'
 import { Term } from '../components/Term'
 import { dateTimeET, money, pct, price, shares, signedMoney, signedPct } from '../lib/format'
 import { useBook, writeBook } from '../state/book'
-import { useLoad, useMarket, useQuotes } from '../state/market'
+import { useLoad, useMarket, useMarketStatus, useQuotes } from '../state/market'
 
 type Tab = 'holdings' | 'activity' | 'risk'
 const TABS = [['holdings', 'Holdings'], ['activity', 'Activity'], ['risk', 'Risk']] as const
@@ -24,12 +24,13 @@ export function Portfolio() {
 }
 
 function Holdings() {
+  const { answered } = useMarketStatus()
   const book = useBook()
   const p = position(book.ledger)
   const held = [...p.holdings.values()]
   const quotes = useQuotes(held.map((h) => h.symbol))
   const { totalCents } = valueOf(p, (s) => quotes[s]?.price)
-  const ready = held.every((h) => quotes[h.symbol])
+  const ready = held.every((h) => quotes[h.symbol] || answered(h.symbol))
   const rows = held.map((h) => ({ h, q: quotes[h.symbol], value: quotes[h.symbol] ? Math.round((h.micro / MICRO) * quotes[h.symbol]!.price * 100) : h.costCents })).sort((a, b) => b.value - a.value)
   const gain = totalCents - p.depositedCents
   return (
@@ -41,6 +42,7 @@ function Holdings() {
         <div><dt><Term k="realised">Locked-in gains</Term></dt><dd>{signedMoney(p.realizedCents)}</dd></div>
         {p.dividendCents > 0 && <div><dt><Term k="dividend">Dividends</Term></dt><dd>{money(p.dividendCents)}</dd></div>}
       </dl>
+      {ready && <NoPrice symbols={held.map((h) => h.symbol).filter((s) => !quotes[s])} />}
       <div className="table-wrap">
         <table>
           <thead><tr><th scope="col">Holding</th><th scope="col">Shares</th><th scope="col"><Term k="average">Average cost</Term></th><th scope="col">Price</th><th scope="col">Today</th><th scope="col">Value</th><th scope="col"><Term k="unrealised">Gain if sold</Term></th><th scope="col">Share of portfolio</th></tr></thead>
@@ -110,6 +112,7 @@ function describe(e: Entry): { what: string; detail: string; cents: number | nul
 }
 
 function RiskTab() {
+  const { answered } = useMarketStatus()
   const { market } = useMarket()
   const book = useBook()
   const p = position(book.ledger)
@@ -119,6 +122,8 @@ function RiskTab() {
   const daily = useLoad(`risk:${symbols.join()}`, () => market.bars([...new Set([...symbols, bench])], '1d', Date.now() - 366 * DAY, Date.now() - DAY))
   if (!symbols.length) return <p>You only hold cash, so there is no market risk to show. Buy something and come back.</p>
   if (daily.error) return <p>{daily.error}</p>
+  const gone = symbols.filter((s) => !quotes[s] && answered(s))
+  if (gone.length) return <p>There is no price for {gone.join(', ')} right now, so the risk of your portfolio cannot be worked out.</p>
   if (!daily.data || !symbols.every((s) => quotes[s])) return <p className="muted">Working it out…</p>
   const r = riskOf(p, quotes, daily.data, daily.data[bench] ?? [])
   if (!r) return null

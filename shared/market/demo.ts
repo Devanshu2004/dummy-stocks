@@ -31,6 +31,8 @@ const COMPANIES: DemoCompany[] = [
 ]
 const bySymbol = new Map(COMPANIES.map((c) => [c.symbol, c]))
 
+export const isDemoSymbol = (s: string) => bySymbol.has(s)
+
 const EPOCH = Date.UTC(2020, 0, 1)
 const YEAR = 365.25 * 86_400_000
 

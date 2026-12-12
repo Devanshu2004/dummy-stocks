@@ -8,8 +8,9 @@ import '@fontsource/barlow/latin-700.css'
 import '@fontsource/barlow-semi-condensed/latin-600.css'
 import './styles.css'
 import { App } from './App'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { MarketProvider } from './state/market'
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode><BrowserRouter><MarketProvider><App /></MarketProvider></BrowserRouter></StrictMode>,
+  <StrictMode><ErrorBoundary><BrowserRouter><MarketProvider><App /></MarketProvider></BrowserRouter></ErrorBoundary></StrictMode>,
 )

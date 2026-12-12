@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { MICRO, addMoney, applyActions, availableCents, cancelOrder, newBook, parseBook, placeOrder, position, settleOrder } from '../shared/trading/ledger'
+import { readAmount } from '../src/lib/format'
+import { MICRO, addMoney, applyActions, availableCents, cancelOrder, newBook, parseBackup, parseBook, placeOrder, position, settleOrder } from '../shared/trading/ledger'
 import { riskOf, valueHistory, valueOf } from '../shared/trading/performance'
 import { findFills } from '../shared/trading/settle'
 import { etTime, nyse } from '../shared/calendar'
@@ -152,4 +153,22 @@ describe('performance', () => {
     expect(r.topShare).toBeCloseTo(0.5, 6)
     expect(r.worstFall).toBeLessThan(0)
   })
+})
+
+describe('amounts people type', () => {
+  it.each([['5,000', 500_000], ['$5000', 500_000], [' 1,234.5 ', 123_450], ['.5', 50], ['1.50', 150]])('reads %s', (t, cents) => expect(readAmount(t, 'dollars')).toEqual({ value: cents }))
+  it.each(['', 'ABCD', '12abc', '1e5', '1,5', '5,0,0', '1 2 3', '1,000,', '-5', '0', '1.234', '1.2.3', '$', '.', '9'.repeat(30)])('refuses "%s"', (t) => expect(readAmount(t, 'dollars')).toHaveProperty('error'))
+})
+
+describe('backups', () => {
+  const now = Date.UTC(2026, 11, 14), demo = (s: string) => s === 'NOVALT'
+  const withStock = (symbol: string, market?: string) => JSON.stringify({ version: 1, startedAt: now, orders: [], market, ledger: [{ id: 'a', t: now, type: 'deposit', cents: 1e7 }, { id: 'b', t: now, type: 'buy', symbol, micro: 1e6, cents: 1e4, price: 100, orderId: 'o' }] })
+  it('keeps demo and real portfolios apart, also for files saved before this was recorded', () => {
+    expect(parseBackup(withStock('NVDA'), 'live', demo, now).ledger).toHaveLength(2)
+    expect(parseBackup(withStock('NOVALT', 'demo'), 'demo', demo, now)).not.toHaveProperty('market')
+    expect(() => parseBackup(withStock('NOVALT'), 'live', demo, now)).toThrow('from the demo')
+    expect(() => parseBackup(withStock('NVDA', 'live'), 'demo', demo, now)).toThrow('real stocks')
+  })
+  it('refuses a sale of shares that were never bought', () =>
+    expect(() => parseBackup(withStock('NVDA').replace('"buy"', '"sell"'), 'live', demo, now)).toThrow('damaged'))
 })

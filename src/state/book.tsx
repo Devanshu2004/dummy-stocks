@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { etDate } from '../../shared/calendar'
 import { applyActions, firstTradeDate, newBook, parseBook, settleOrder, symbolsEverHeld, type Book } from '../../shared/trading/ledger'
 import { findFills } from '../../shared/trading/settle'
+import { isSymbol } from '../../shared/types'
 import { useMarket } from './market'
 
 export const START_CENTS = 10_000_000
@@ -31,10 +32,10 @@ function read<T>(key: string, parse: (text: string) => T, fallback: () => T): T 
 export function readBook(mode: Mode): Book {
   return read(keyOf(mode), parseBook, () => {
     const damaged = localStorage.getItem(keyOf(mode))
-    if (damaged !== null) localStorage.setItem(`${keyOf(mode)}:damaged`, damaged)
+    try { if (damaged !== null) localStorage.setItem(`${keyOf(mode)}:damaged`, damaged) } catch { /* storage is full or blocked */ }
     const b = newBook(START_CENTS, Date.now())
     const text = JSON.stringify(b)
-    localStorage.setItem(keyOf(mode), text)
+    try { localStorage.setItem(keyOf(mode), text) } catch { /* the first purchase will say that nothing can be saved */ }
     return b
   })
 }
@@ -42,7 +43,10 @@ export function readBook(mode: Mode): Book {
 export function writeBook(mode: Mode, change: (b: Book) => Book): Book {
   const before = readBook(mode)
   const after = change(before)
-  if (after !== before) { localStorage.setItem(keyOf(mode), JSON.stringify(after)); notify() }
+  if (after !== before) {
+    try { localStorage.setItem(keyOf(mode), JSON.stringify(after)) } catch { throw new Error('This browser did not let the site save your portfolio, so nothing was changed. Turn off private browsing, or free up space.') }
+    notify()
+  }
   return after
 }
 
@@ -53,8 +57,8 @@ export function useBook(): Book {
 
 const readWatch = (mode: Mode) => read<string[]>(watchKey(mode), (t) => {
   const v = JSON.parse(t)
-  if (!Array.isArray(v) || !v.every((s) => typeof s === 'string')) throw new Error('bad list')
-  return v
+  if (!Array.isArray(v)) throw new Error('bad list')
+  return [...new Set(v.filter(isSymbol))]
 }, () => DEFAULT_WATCH[mode])
 
 export function useWatchlist() {
@@ -62,7 +66,7 @@ export function useWatchlist() {
   const list = useSyncExternalStore(subscribe, () => readWatch(market.mode))
   const toggle = (s: string) => {
     const now = readWatch(market.mode)
-    localStorage.setItem(watchKey(market.mode), JSON.stringify(now.includes(s) ? now.filter((x) => x !== s) : [...now, s]))
+    try { localStorage.setItem(watchKey(market.mode), JSON.stringify(now.includes(s) ? now.filter((x) => x !== s) : [...now, s])) } catch { return }
     notify()
   }
   return { list, toggle }

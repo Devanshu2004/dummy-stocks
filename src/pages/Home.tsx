@@ -4,7 +4,7 @@ import { DAY, barClose, barTimes, sessionsBetween } from '../../shared/calendar'
 import { MICRO, availableCents, position, symbolsEverHeld } from '../../shared/trading/ledger'
 import { valueHistory, valueOf } from '../../shared/trading/performance'
 import type { MarketData, Quote, Timeframe } from '../../shared/types'
-import { Change, SymbolRow, Tabs, dayChange } from '../components/bits'
+import { Change, NoPrice, SymbolRow, Tabs, dayChange } from '../components/bits'
 import { Chart, Sparkline } from '../components/Chart'
 import { NewsList } from '../components/News'
 import { Term } from '../components/Term'
@@ -18,7 +18,8 @@ import { useLoad, useMarket, useMarketStatus, useQuotes } from '../state/market'
 export function todayGain(book: ReturnType<typeof useBook>, quotes: Record<string, Quote>, market: MarketData, now: number) {
   const open = latestSession(market.calendar, now).open
   const before = position(book.ledger, open - 1)
-  const startCents = valueOf(before, (s) => quotes[s]?.prevClose ?? undefined).totalCents
+  const startCents = valueOf(before, (s) => // With no earlier close, such as before the open, the holding counts as unchanged today.
+    quotes[s]?.prevClose ?? quotes[s]?.price).totalCents
   const added = book.ledger.filter((e) => e.type === 'deposit' && e.t >= open).reduce((s, e) => s + (e as { cents: number }).cents, 0)
   const cents = valueOf(position(book.ledger), (s) => quotes[s]?.price).totalCents - startCents - added
   return { cents, ratio: startCents + added > 0 ? cents / (startCents + added) : 0 }
@@ -59,7 +60,7 @@ function usePortfolioHistory(range: Range) {
 
 export function Home({ onMoney }: { onMoney: () => void }) {
   const { market } = useMarket()
-  const { open } = useMarketStatus()
+  const { open, answered } = useMarketStatus()
   const book = useBook()
   const { list } = useWatchlist()
   const [range, setRange] = useState<Range>('1D')
@@ -71,7 +72,7 @@ export function Home({ onMoney }: { onMoney: () => void }) {
   const history = usePortfolioHistory(range)
   const movers = useLoad('movers', () => market.movers(), 60_000)
   const { totalCents } = valueOf(p, (s) => quotes[s]?.price)
-  const ready = heldSymbols.every((s) => quotes[s])
+  const ready = heldSymbols.every((s) => quotes[s] || answered(s))
   const today = todayGain(book, quotes, market, Date.now())
   const gain = totalCents - p.depositedCents
   const waiting = book.orders.filter((o) => o.status === 'waiting')
@@ -98,6 +99,7 @@ export function Home({ onMoney }: { onMoney: () => void }) {
             <span className="gap" />
             {ready && <Change ratio={gain / p.depositedCents}>{signedMoney(gain)} ({signedPct(gain / p.depositedCents)})</Change>} <span className="muted">since you started</span>
           </p>
+          {ready && <NoPrice symbols={heldSymbols.filter((s) => !quotes[s])} />}
           <div className="chart-controls"><Tabs label="Period" value={range} onChange={setRange} options={RANGES} /></div>
           {points.length > 1
             ? <Chart points={points} daily={history.data?.tf === '1d'} format={money} baseline={{ value: points[0]!.value, label: 'Start of period' }} label={`Portfolio value, ${RANGE_WORDS[range]}`} live={open === true} height={380} change={periodChange} />

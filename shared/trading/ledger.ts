@@ -83,11 +83,17 @@ export function quoteOrder(b: Book, r: OrderRequest, price: number, except?: str
   if (!Number.isSafeInteger(r.amount) || r.amount <= 0) return { error: 'Enter an amount above zero.' }
   const micro = r.by === 'shares' ? r.amount : microFor(r.amount, price)
   const cents = r.by === 'dollars' ? r.amount : costCents(micro, price)
-  if (micro <= 0) return { error: 'That amount is too small to buy any of this.' }
-  if (r.side === 'buy') {
-    if (cents < 100) return { error: 'The smallest buy is $1.' }
-    if (cents > availableCents(b, except)) return { error: 'You do not have enough cash for this.' }
-  } else if (micro > availableMicro(b, r.symbol, price, except)) return { error: 'You do not own that many shares.' }
+  const tooSmall = { error: 'That amount is too small. It is worth less than one cent.' }
+  if (r.side === 'sell') {
+    const owned = availableMicro(b, r.symbol, price, except)
+    if (micro > owned) return { error: 'You do not own that many shares.' }
+    // A tiny leftover can always be sold off completely.
+    if (micro <= 0 || (cents <= 0 && micro !== owned)) return tooSmall
+    return { micro, cents }
+  }
+  if (micro <= 0) return tooSmall
+  if (cents < 100) return { error: 'The smallest buy is $1.' }
+  if (cents > availableCents(b, except)) return { error: 'You do not have enough cash for this.' }
   return { micro, cents }
 }
 
@@ -159,7 +165,7 @@ function exTime(date: string): number {
 export const symbolsEverHeld = (b: Book) => [...new Set(b.ledger.flatMap((e) => ('symbol' in e ? [e.symbol] : [])))]
 export const firstTradeDate = (b: Book) => etDate(Math.min(...b.ledger.map((e) => e.t)))
 
-/** Checks a backup file before it replaces anything. */
+/** Checks the shape of a saved portfolio, so a damaged one can never crash the site. */
 export function parseBook(text: string): Book {
   const bad = new Error('This file is not a Dummy Stocks backup.')
   let b: Book
@@ -180,4 +186,28 @@ export function parseBook(text: string): Book {
   const p = position(b.ledger)
   if (p.cashCents < 0) throw bad
   return { version: 1, startedAt: b.startedAt, ledger: b.ledger, orders: b.orders }
+}
+
+/** Checks a backup file before it replaces anything. Stricter than `parseBook`, because a file can come from anywhere. */
+export function parseBackup(text: string, mode: 'demo' | 'live', isDemoSymbol: (s: string) => boolean, now: number): Book {
+  const b = parseBook(text)
+  const damaged = new Error('This backup is damaged, so it was not restored.')
+  const times = [b.startedAt, ...b.ledger.map((e) => e.t), ...b.orders.map((o) => o.placedAt)]
+  if (times.some((t) => t < Date.UTC(2020, 0, 1) || t > now + 86_400_000)) throw damaged
+  if (new Set(b.ledger.map((e) => e.id)).size !== b.ledger.length || new Set(b.orders.map((o) => o.id)).size !== b.orders.length) throw damaged
+  if (position(b.ledger).depositedCents <= 0) throw damaged
+  const held = new Map<string, number>()
+  for (const e of [...b.ledger].sort((x, y) => x.t - y.t)) {
+    if (e.type === 'deposit' || e.type === 'dividend') continue
+    const n = held.get(e.symbol) ?? 0
+    const after = e.type === 'split' ? Math.round(n * e.ratio) : e.type === 'buy' ? n + e.micro : n - e.micro
+    if (after < 0) throw damaged
+    held.set(e.symbol, after)
+  }
+  const symbols = [...symbolsEverHeld(b), ...b.orders.map((o) => o.symbol)]
+  const said = (JSON.parse(text) as { market?: unknown }).market
+  const from = said === 'demo' || said === 'live' ? said : !symbols.length ? mode : isDemoSymbol(symbols[0]!) ? 'demo' : 'live'
+  if (from !== mode || symbols.some((s) => isDemoSymbol(s) !== (mode === 'demo')))
+    throw new Error(from === 'demo' ? 'This backup is from the demo. Switch to the demo first, then restore it.' : 'This backup holds real stocks. Switch to real prices first, then restore it.')
+  return b
 }

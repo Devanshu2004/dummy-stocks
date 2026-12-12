@@ -17,6 +17,7 @@ export function Welcome() {
     const key = { id: id.trim(), secret: secret.trim() }
     if (!key.id || !key.secret) return setError('Paste both the key and the secret.')
     if (!key.id.startsWith('PK')) return setError('This does not look like a paper-account key. Those start with PK. Please do not use a key from a real-money account here.')
+    if (!/^[\x21-\x7e]+$/.test(key.id + key.secret)) return setError('This has characters that a key cannot contain. Copy both parts again from Alpaca.')
     setBusy(true); setError(null)
     try { await connect(key); void go('/') } catch (x) {
       setError(x instanceof MarketError && x.status === 401 ? 'Alpaca did not accept this key. Check that you copied both parts.' : x instanceof Error ? x.message : 'Could not connect.')

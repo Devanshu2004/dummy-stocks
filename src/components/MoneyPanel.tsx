@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { etDate } from '../../shared/calendar'
-import { addMoney, availableCents, newBook, parseBook, position } from '../../shared/trading/ledger'
-import { money, parseAmount } from '../lib/format'
+import { isDemoSymbol } from '../../shared/market/demo'
+import { addMoney, availableCents, newBook, parseBackup, position, type Book } from '../../shared/trading/ledger'
+import { money, readAmount, type Amount } from '../lib/format'
 import { START_CENTS, useBook, writeBook } from '../state/book'
 import { useMarket } from '../state/market'
 import { Notice } from './bits'
@@ -21,39 +22,49 @@ export function MoneyPanel({ onClose }: { onClose: () => void }) {
   const [fresh, setFresh] = useState((START_CENTS / 100).toLocaleString('en-US'))
   const [confirming, setConfirming] = useState<number | null>(null)
   const [note, setNote] = useState<{ kind: 'info' | 'error'; text: string } | null>(null)
+  const [problem, setProblem] = useState<{ in: 'add' | 'fresh'; text: string } | null>(null)
   useEffect(() => { ref.current?.showModal() }, [])
 
-  const amountOf = (text: string) => {
-    const c = parseAmount(text, 100)
-    if (c === null) { setNote({ kind: 'error', text: 'Enter an amount above $0.' }); return null }
-    if (c > MAX) { setNote({ kind: 'error', text: 'The most you can use at once is $1 billion.' }); return null }
-    return c
+  const amountOf = (text: string): Amount => {
+    const a = readAmount(text, 'dollars')
+    const large = 'error' in a ? /too large/.test(a.error) : a.value > MAX
+    return large ? { error: 'The most you can use at once is $1 billion.' } : a
+  }
+  const typing = (a: Amount) => ('error' in a && !a.unfinished ? a.error : null)
+  const addProblem = typing(amountOf(add)) ?? (problem?.in === 'add' ? problem.text : null)
+  const freshProblem = typing(amountOf(fresh)) ?? (problem?.in === 'fresh' ? problem.text : null)
+  /** Saves a change, or says why this browser would not keep it. */
+  const save = (change: (b: Book) => Book, done: string) => {
+    try { writeBook(market.mode, change); setNote({ kind: 'info', text: done }); return true } catch (e) { setNote({ kind: 'error', text: (e as Error).message }); return false }
   }
   const onAdd = (e: FormEvent) => {
-    e.preventDefault()
-    const c = amountOf(add)
-    if (c === null) return
-    writeBook(market.mode, (b) => addMoney(b, c, Date.now()))
-    setAdd(''); setNote({ kind: 'info', text: `Added ${money(c)} to your cash. Your stocks are unchanged.` })
+    e.preventDefault(); setNote(null); setProblem(null)
+    const a = amountOf(add)
+    if ('error' in a) return setProblem({ in: 'add', text: a.error })
+    if (save((b) => addMoney(b, a.value, Date.now()), `Added ${money(a.value)} to your cash. Your stocks are unchanged.`)) setAdd('')
   }
-  const onFresh = (e: FormEvent) => { e.preventDefault(); setNote(null); setConfirming(amountOf(fresh)) }
+  const onFresh = (e: FormEvent) => {
+    e.preventDefault(); setNote(null); setProblem(null)
+    const a = amountOf(fresh)
+    if ('error' in a) return setProblem({ in: 'fresh', text: a.error })
+    setConfirming(a.value)
+  }
   const onStartOver = () => {
     const c = confirming!
-    writeBook(market.mode, () => newBook(c, Date.now()))
-    setConfirming(null); setNote({ kind: 'info', text: `Started over with ${money(c)}.` })
+    save(() => newBook(c, Date.now()), `Started over with ${money(c)}.`)
+    setConfirming(null)
   }
   const onBackup = () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(book)], { type: 'application/json' }))
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ ...book, market: market.mode })], { type: 'application/json' }))
     const a = Object.assign(document.createElement('a'), { href: url, download: `dummy-stocks-${market.mode}-${etDate(Date.now())}.json` })
     a.click(); URL.revokeObjectURL(url)
   }
   const onRestore = async (file: File | undefined) => {
     if (!file) return
     try {
-      const b = parseBook(await file.text())
+      const b = parseBackup(await file.text(), market.mode, isDemoSymbol, Date.now())
       if (!confirm('Replace your current portfolio with this backup?')) return
-      writeBook(market.mode, () => b)
-      setNote({ kind: 'info', text: 'Restored your backup.' })
+      save(() => b, 'Restored your backup.')
     } catch (e) { setNote({ kind: 'error', text: (e as Error).message }) }
   }
 
@@ -69,18 +80,20 @@ export function MoneyPanel({ onClose }: { onClose: () => void }) {
           <h3>Add money</h3>
           <p>Tops up your cash. Everything you own stays as it is.</p>
           <div className="inline-field"><label htmlFor="add" className="sr">Amount to add in dollars</label>
-            <div className="amount small"><span aria-hidden="true">$</span><input id="add" inputMode="decimal" autoComplete="off" placeholder="10,000" value={add} onChange={(e) => setAdd(e.target.value)} /></div>
+            <div className="amount small"><span aria-hidden="true">$</span><input id="add" inputMode="decimal" autoComplete="off" placeholder="10,000" value={add} aria-invalid={!!addProblem} onChange={(e) => { setAdd(e.target.value); setProblem(null) }} /></div>
             <button className="primary" type="submit">Add money</button></div>
+          {addProblem && <Notice kind="error">{addProblem}</Notice>}
         </form>
 
         <form className="panel-form" onSubmit={onFresh}>
           <h3>Start over</h3>
           <p>Clears every stock you own and begins again with the amount below.</p>
-          {confirming === null ? (
+          {confirming === null ? (<>
             <div className="inline-field"><label htmlFor="fresh" className="sr">Starting amount in dollars</label>
-              <div className="amount small"><span aria-hidden="true">$</span><input id="fresh" inputMode="decimal" autoComplete="off" value={fresh} onChange={(e) => setFresh(e.target.value)} /></div>
+              <div className="amount small"><span aria-hidden="true">$</span><input id="fresh" inputMode="decimal" autoComplete="off" value={fresh} aria-invalid={!!freshProblem} onChange={(e) => { setFresh(e.target.value); setProblem(null) }} /></div>
               <button className="danger" type="submit">Start over</button></div>
-          ) : (
+            {freshProblem && <Notice kind="error">{freshProblem}</Notice>}
+          </>) : (
             <div className="confirm" role="alertdialog" aria-label="Confirm starting over">
               <p>This clears {p.holdings.size === 0 ? 'your history' : `${p.holdings.size} holding${p.holdings.size > 1 ? 's' : ''} (${[...p.holdings.keys()].slice(0, 5).join(', ')}${p.holdings.size > 5 ? '…' : ''}) and your history`}{waiting > 0 && `, and cancels ${waiting} waiting order${waiting > 1 ? 's' : ''}`}. It cannot be undone. Your new cash will be {money(confirming)}.</p>
               <button className="danger" type="button" onClick={onStartOver}>Clear everything and start over</button>

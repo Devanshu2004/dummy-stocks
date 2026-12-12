@@ -1,3 +1,4 @@
+import { isSymbol } from '../types'
 import type { Adjust, Asset, Bar, CorporateAction, MarketData, Movers, NewsItem, Quote, Timeframe } from '../types'
 import { DAY, HOUR, TF_MS, etDate, isBarTime, nyse } from '../calendar'
 
@@ -70,7 +71,22 @@ export class AlpacaMarket implements MarketData {
   private assetsCache: Promise<Asset[]> | null = null
   private clockCache: { at: number; open: boolean } | null = null
 
+  /** Symbols Alpaca refused. One of them in a request makes the whole request fail, so they are left out. */
+  private refused = new Set<string>()
+
   constructor(key: AlpacaKey) { this.key = key }
+
+  private usable = (symbols: string[]) => symbols.filter((s) => isSymbol(s) && !this.refused.has(s))
+
+  private async snapshots(symbols: string[]): Promise<Record<string, RawSnapshot | null>> {
+    if (!symbols.length) return {}
+    try { return await this.get(DATA, '/v2/stocks/snapshots', { symbols: symbols.join(','), feed: FEED }) } catch (e) {
+      if (!(e instanceof MarketError) || e.status !== 400) throw e
+      if (symbols.length === 1) { this.refused.add(symbols[0]!); return {} }
+      const half = Math.ceil(symbols.length / 2)
+      return { ...(await this.snapshots(symbols.slice(0, half))), ...(await this.snapshots(symbols.slice(half))) }
+    }
+  }
 
   private async get<T>(base: string, path: string, params: Record<string, string | number | undefined> = {}): Promise<T> {
     const url = new URL(base + path)
@@ -105,12 +121,11 @@ export class AlpacaMarket implements MarketData {
     return c.is_open
   }
 
-  async quotes(symbols: string[]): Promise<Record<string, Quote>> {
-    if (!symbols.length) return {}
+  async quotes(wanted: string[]): Promise<Record<string, Quote>> {
+    const symbols = this.usable(wanted)
     const out: Record<string, Quote> = {}
     for (let i = 0; i < symbols.length; i += 100) {
-      const part = symbols.slice(i, i + 100)
-      const raw = await this.get<Record<string, RawSnapshot | null>>(DATA, '/v2/stocks/snapshots', { symbols: part.join(','), feed: FEED })
+      const raw = await this.snapshots(symbols.slice(i, i + 100))
       for (const [symbol, s] of Object.entries(raw)) {
         const q = tidyQuote(symbol, s)
         if (q) out[symbol] = q
@@ -119,8 +134,20 @@ export class AlpacaMarket implements MarketData {
     return out
   }
 
-  async bars(symbols: string[], tf: Timeframe, start: number, end: number, adjust: Adjust = 'split'): Promise<Record<string, Bar[]>> {
+  async bars(wanted: string[], tf: Timeframe, start: number, end: number, adjust: Adjust = 'split'): Promise<Record<string, Bar[]>> {
+    const symbols = this.usable(wanted)
     if (!symbols.length) return {}
+    try { return await this.loadBars(symbols, tf, start, end, adjust) } catch (e) {
+      if (!(e instanceof MarketError) || e.status !== 400) throw e
+      // Asking for prices finds out which symbol was refused. If none was, the fault is something else.
+      await this.quotes(symbols)
+      const rest = this.usable(symbols)
+      if (rest.length === symbols.length) throw e
+      return rest.length ? this.loadBars(rest, tf, start, end, adjust) : {}
+    }
+  }
+
+  private async loadBars(symbols: string[], tf: Timeframe, start: number, end: number, adjust: Adjust): Promise<Record<string, Bar[]>> {
     const raw: Record<string, RawBar[]> = {}
     let page: string | undefined
     // Daily bars are stamped at midnight, before the session opens, so start a day earlier and trim below.
@@ -138,7 +165,9 @@ export class AlpacaMarket implements MarketData {
     return out
   }
 
-  async news(symbols: string[], limit = 8): Promise<NewsItem[]> {
+  async news(wanted: string[], limit = 8): Promise<NewsItem[]> {
+    const symbols = this.usable(wanted)
+    if (wanted.length && !symbols.length) return []
     const r = await this.get<{ news: { id: number; headline: string; source: string; url: string; created_at: string; symbols: string[] }[] }>(
       DATA, '/v1beta1/news', { symbols: symbols.length ? symbols.join(',') : undefined, limit, sort: 'desc' })
     return r.news.filter((n) => /^https:\/\//.test(n.url)).map((n) => ({
@@ -159,7 +188,8 @@ export class AlpacaMarket implements MarketData {
     }
   }
 
-  async actions(symbols: string[], fromDate: string, toDate: string): Promise<CorporateAction[]> {
+  async actions(wanted: string[], fromDate: string, toDate: string): Promise<CorporateAction[]> {
+    const symbols = this.usable(wanted)
     if (!symbols.length) return []
     type Split = { id?: string; symbol: string; new_rate: number; old_rate: number; ex_date: string }
     type Div = { id?: string; symbol: string; rate: number; ex_date: string }

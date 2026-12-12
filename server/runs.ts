@@ -1,4 +1,4 @@
-import { TIMEFRAMES, type Bar, type MarketData, type Timeframe } from '../shared/types'
+import { TIMEFRAMES, isSymbol, type Bar, type MarketData, type Timeframe } from '../shared/types'
 import { DAY, barClose, etDate, isBarTime } from '../shared/calendar'
 import { addPoint, emptyTally, scoreRun, toScore, type PredictionPoint, type Score, type Tally } from '../shared/scoring'
 
@@ -31,6 +31,10 @@ export function showRun(r: RunRow) {
   }
 }
 
+export const isId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v)
+/** Dates outside these years are mistakes, and some would not fit in the database. */
+export const sensibleTime = (t: number) => t >= Date.UTC(1990, 0, 1) && t < Date.UTC(2100, 0, 1)
+
 const fail = (m: string): never => { throw new ApiError(400, m) }
 
 export interface NewRun { model: unknown; symbol: unknown; timeframe: unknown; kind?: unknown; points: unknown; inputs?: unknown }
@@ -41,7 +45,7 @@ function readPoints(raw: unknown): PredictionPoint[] {
   let last = 0
   return raw.map((p, i) => {
     const t = typeof p?.t === 'string' && /Z|[+-]\d\d:?\d\d$/.test(p.t) ? Date.parse(p.t) : typeof p?.t === 'number' ? p.t : NaN
-    if (!Number.isSafeInteger(t)) fail(`Point ${i + 1}: "t" must be a time with a zone, such as 2026-12-14T14:30:00Z.`)
+    if (!Number.isSafeInteger(t) || !sensibleTime(t)) fail(`Point ${i + 1}: "t" must be a time with a zone, such as 2026-12-14T14:30:00Z.`)
     if (t <= last) fail(`Point ${i + 1}: times must go forward with no repeats.`)
     last = t
     const price = (k: 'close' | 'low' | 'high') => {
@@ -62,6 +66,7 @@ function readPoints(raw: unknown): PredictionPoint[] {
 export async function addRun(db: Db, market: MarketData, body: NewRun, now: () => number) {
   const name = typeof body.model === 'string' ? body.model : fail('"model" is required.')
   const symbol = typeof body.symbol === 'string' ? body.symbol.toUpperCase() : fail('"symbol" is required.')
+  if (!isSymbol(symbol)) fail('"symbol" is not valid.')
   const tf = body.timeframe as Timeframe
   if (!TIMEFRAMES.includes(tf)) fail('"timeframe" must be 1m, 5m, 1h or 1d.')
   const kind = (body.kind ?? 'live') as 'live' | 'backtest'
@@ -72,7 +77,7 @@ export async function addRun(db: Db, market: MarketData, body: NewRun, now: () =
   for (const p of points) if (!isBarTime(cal, p.t, tf)) fail(`${iso(p.t)} is not the start of a ${tf} bar. Use /v1/next-bars to get valid times.`)
 
   const inputs = body.inputs ?? []
-  if (!Array.isArray(inputs) || inputs.length > 100 || !inputs.every((x) => typeof x === 'string' && /^[0-9a-f-]{36}$/.test(x))) fail('"inputs" must be a list of run ids.')
+  if (!Array.isArray(inputs) || inputs.length > 100 || !inputs.every(isId)) fail('"inputs" must be a list of run ids.')
 
   const model = (await db.query<{ id: number }>('select id from models where name = $1', [name]))[0]
   if (!model) throw new ApiError(404, `There is no model called "${name}". Register it first with POST /v1/models.`)
@@ -93,6 +98,10 @@ export async function addRun(db: Db, market: MarketData, body: NewRun, now: () =
   const received = now()
   if (kind === 'live' && first.t <= received) fail(`${iso(first.t)} has already started. A live prediction can only cover bars that have not opened yet.`)
   if (kind === 'backtest' && barClose(cal, last.t, tf) > received) fail('A backtest can only cover bars that have already finished.')
+  // One absurd number would swamp every average it is part of.
+  const near = (v: number | undefined) => v === undefined || (v > anchor / 1000 && v < anchor * 1000)
+  const odd = points.findIndex((p) => !near(p.close) || !near(p.low) || !near(p.high))
+  if (odd >= 0) fail(`Point ${odd + 1}: that price is more than 1,000 times away from the current price of ${anchor}.`)
   const row = (await db.query<{ id: string }>(
     `insert into prediction_runs (model_id, market, symbol, timeframe, kind, received_at, anchor_price, first_t, last_t, points, input_run_ids)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb) returning id`,
@@ -116,7 +125,7 @@ export async function listRuns(db: Db, mode: string, f: RunFilter): Promise<RunR
 }
 
 export async function getRun(db: Db, mode: string, id: string): Promise<RunRow> {
-  if (!/^[0-9a-f-]{36}$/.test(id)) throw new ApiError(404, 'There is no run with that id.')
+  if (!isId(id)) throw new ApiError(404, 'There is no run with that id.')
   const r = (await db.query<RunRow>(`select ${RUN} from ${FROM} where r.id = $1 and r.market = $2`, [id, mode]))[0]
   if (!r) throw new ApiError(404, 'There is no run with that id.')
   return r
@@ -133,7 +142,7 @@ export async function scoreOpenRuns(db: Db, market: MarketData, now: number, lim
     groups.set(k, [...(groups.get(k) ?? []), r])
   }
   let changed = 0
-  for (const group of groups.values()) {
+  const scoreGroup = async (group: RunRow[]) => {
     const { symbol: s, timeframe: tf } = group[0]!
     // One request per stretch of time, so a backtest from years ago does not pull in everything since.
     for (const run of batches(group)) {
@@ -158,6 +167,10 @@ export async function scoreOpenRuns(db: Db, market: MarketData, now: number, lim
         changed++
       }
     }
+  }
+  for (const [name, group] of groups) {
+    // One symbol without prices must not stop the others from being scored.
+    try { await scoreGroup(group) } catch (e) { console.error(`Could not score ${name}`, e) }
   }
   return changed
 }

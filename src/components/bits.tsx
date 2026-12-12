@@ -37,3 +37,9 @@ export function Tabs<T extends string>({ value, options, onChange, label }: { va
     </div>
   )
 }
+
+/** Says which holdings could not be priced, since their value is then only what was paid. */
+export function NoPrice({ symbols }: { symbols: string[] }) {
+  if (!symbols.length) return null
+  return <Notice>There is no price for {symbols.join(', ')} right now, so {symbols.length > 1 ? 'they are' : 'it is'} counted at what you paid.</Notice>
+}

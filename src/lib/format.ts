@@ -28,10 +28,20 @@ export const shortTimeET = (ms: number) => `${fShort.format(ms)} ET`
 export const dateET = (ms: number) => fDate.format(ms)
 export const dateTimeET = (ms: number) => `${fBoth.format(ms)} ET`
 
-/** Reads "5,000.50" or "$5000" as whole units of 1/scale. Returns null when it is not a plain positive number. */
-export function parseAmount(text: string, scale: number): number | null {
-  const clean = text.replace(/[$,\s]/g, '')
-  if (!/^(\d+\.?\d*|\.\d+)$/.test(clean)) return null
-  const n = Math.round(Number(clean) * scale)
-  return Number.isSafeInteger(n) && n > 0 ? n : null
+export type Amount = { value: number } | { error: string; /** True while the text could still become a good amount. */ unfinished?: boolean }
+
+/** Reads "5,000.50" or "$5000" as whole cents, or "0.25" as millionths of a share. Says what is wrong otherwise. */
+export function readAmount(text: string, unit: 'dollars' | 'shares'): Amount {
+  const t = text.trim().replace(/^\$\s*/, '')
+  const example = unit === 'dollars' ? '5,000' : '2.5'
+  if (!t) return { error: `Enter an amount, such as ${example}.`, unfinished: true }
+  if (/^[-−]\s*\$?[\d.,]+$/.test(t)) return { error: 'Enter an amount above zero.' }
+  if (!/^[\d,]*\.?\d*$/.test(t) || !/\d/.test(t)) return { error: `Use numbers only, such as ${example}.`, unfinished: t === '.' }
+  const [whole = '', decimals = ''] = t.split('.')
+  if (whole.includes(',') && !/^\d{1,3}(,\d{3})+$/.test(whole)) return { error: 'Check the commas. Use them only for thousands, as in 5,000, and a dot for decimals, as in 1.5.', unfinished: /^\d{1,3}(,\d{3})*,\d{0,2}$/.test(t) }
+  const places = unit === 'dollars' ? 2 : 6
+  if (decimals.length > places) return { error: unit === 'dollars' ? 'Use at most two decimals for dollars.' : 'Use at most six decimals for shares.' }
+  const value = Math.round(Number(t.replace(/,/g, '')) * 10 ** places)
+  if (value === 0) return { error: 'Enter an amount above zero.', unfinished: true }
+  return Number.isSafeInteger(value) ? { value } : { error: 'That amount is too large.' }
 }
